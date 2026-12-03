@@ -26,6 +26,7 @@ visit [shell-gpt](https://github.com/TheR1D/shell_gpt). Please keep this in mind
 
 - [Features](#features)
 - [Installation](#installation)
+  - [mkasa fork binaries](#mkasa-fork-binaries)
   - [Linux](#linux)
   - [macOS](#macos)
   - [Windows](#windows)
@@ -80,6 +81,25 @@ By offering these versatile features, SGPT serves as a powerful tool to enhance 
 your workflow, and simplify complex tasks.
 
 ## Installation
+
+### mkasa fork binaries
+
+This fork ([mkasa/sgpt](https://github.com/mkasa/sgpt)) publishes its own release binaries
+(tags such as `v2.21.2-mkasa.1`).
+
+macOS (Homebrew):
+
+```shell
+brew tap mkasa/tap && brew trust mkasa/tap && brew install mkasa/tap/sgpt
+```
+
+Linux (mise; static binaries built on RHEL 8, amd64 and arm64):
+
+```shell
+mise use -g github:mkasa/sgpt
+```
+
+The sections below describe upstream's packages.
 
 ### Linux
 

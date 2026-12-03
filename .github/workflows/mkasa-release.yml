@@ -1,0 +1,226 @@
+# mkasa fork release workflow (upstream's release-please/goreleaser workflow is
+# disabled in this fork with `gh workflow disable`; this file is fork-only).
+#
+# Push a tag such as v2.21.2-mkasa.1 to build the binaries, publish a GitHub
+# Release on mkasa/sgpt and update Formula/sgpt.rb in mkasa/homebrew-tap.
+#   Linux:  built inside RHEL 8 (UBI 8, glibc 2.28), static (CGO_ENABLED=0),
+#           smoke-tested on ubi8, ubi9, ubuntu:24.04 and ubuntu:26.04.
+#           mise installs these: "github:mkasa/sgpt".
+#   macOS:  built on a macOS runner; Homebrew installs these: mkasa/tap/sgpt.
+# workflow_dispatch is a dry run: build, smoke-test, package and print the
+# formula; nothing is published.
+
+name: mkasa-release
+
+on:
+  push:
+    tags: ["v*-mkasa.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IS_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      commit: ${{ steps.v.outputs.commit }}
+      commit_date: ${{ steps.v.outputs.commit_date }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          if [ "${IS_TAG}" = "true" ]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="v0.0.0-dryrun.${GITHUB_SHA::7}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "commit_date=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
+          echo "version: ${version}"
+
+  linux:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            runner: ubuntu-24.04
+          - goarch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in RHEL 8
+        run: |
+          docker run --rm -v "$PWD":/src -w /src \
+            registry.access.redhat.com/ubi8/ubi:latest \
+            scripts/build-in-rhel8.sh "${VERSION}" "${{ needs.meta.outputs.commit }}" \
+              "${{ needs.meta.outputs.commit_date }}" "${{ matrix.goarch }}" out/sgpt
+      - name: Check glibc symbol versions (max 2.28)
+        run: |
+          file out/sgpt
+          if objdump -T out/sgpt >/tmp/dynsym 2>/dev/null; then
+            max="$(grep -o 'GLIBC_[0-9.]*' /tmp/dynsym | sed 's/GLIBC_//' | sort -uV | tail -n1)"
+            echo "max GLIBC symbol version: ${max:-none}"
+            if [ -n "$max" ] && [ "$(printf '%s\n2.28\n' "$max" | sort -V | tail -n1)" != "2.28" ]; then
+              echo "::error::binary requires GLIBC_${max} (> 2.28)"; exit 1
+            fi
+          else
+            echo "not a dynamic object (static binary): no GLIBC symbol versions"
+          fi
+      - name: Smoke test
+        run: |
+          for image in registry.access.redhat.com/ubi8/ubi registry.access.redhat.com/ubi9/ubi ubuntu:24.04 ubuntu:26.04; do
+            echo "::group::${image}"
+            docker run --rm -v "$PWD/out":/x:ro -e EXPECTED="${VERSION}" "${image}" sh -euc '
+              cat /etc/os-release | grep PRETTY_NAME
+              out="$(/x/sgpt version)"
+              echo "sgpt version: $out"
+              [ "$out" = "$EXPECTED" ]
+              /x/sgpt version --full
+              /x/sgpt --help >/dev/null
+              /x/sgpt completion bash | grep -q __start_sgpt
+              echo OK
+            '
+            echo "::endgroup::"
+          done
+      - name: Package
+        run: tar -C out -czf "sgpt-linux-${{ matrix.goarch }}.tar.gz" sgpt && tar -tzvf "sgpt-linux-${{ matrix.goarch }}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgpt-linux-${{ matrix.goarch }}
+          path: sgpt-linux-${{ matrix.goarch }}.tar.gz
+
+  macos:
+    needs: meta
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: |
+          pkg=github.com/tbckr/sgpt/v2/internal/buildinfo
+          for arch in arm64 amd64; do
+            mkdir -p "out/$arch"
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$arch \
+              go build -trimpath \
+              -ldflags "-s -w -X ${pkg}.version=${VERSION} -X ${pkg}.commit=${{ needs.meta.outputs.commit }} -X ${pkg}.commitDate=${{ needs.meta.outputs.commit_date }}" \
+              -o "out/$arch/sgpt" ./cmd/sgpt
+          done
+          file out/*/sgpt
+      - name: Smoke test (native arch)
+        run: |
+          arch="$(uname -m)"; [ "$arch" = x86_64 ] && arch=amd64
+          out="$("out/$arch/sgpt" version)"
+          echo "sgpt version: $out"
+          [ "$out" = "${VERSION}" ]
+          "out/$arch/sgpt" version --full
+          "out/$arch/sgpt" --help >/dev/null
+          "out/$arch/sgpt" completion zsh | grep -q compdef
+      - name: Package
+        run: |
+          for arch in arm64 amd64; do
+            tar -C "out/$arch" -czf "sgpt-darwin-$arch.tar.gz" sgpt
+            tar -tzvf "sgpt-darwin-$arch.tar.gz"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sgpt-darwin
+          path: sgpt-darwin-*.tar.gz
+
+  package:
+    needs: [meta, linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: sgpt-*
+          merge-multiple: true
+      - name: Checksums and formula
+        run: |
+          cd dist
+          ls -l
+          [ "$(ls sgpt-*.tar.gz | wc -l)" = 4 ]
+          sha256sum sgpt-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          echo "----- Formula/sgpt.rb -----"
+          ../scripts/homebrew-formula.sh "${{ needs.meta.outputs.version }}" SHA256SUMS | tee ../sgpt.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/sgpt-*.tar.gz
+            dist/SHA256SUMS
+            sgpt.rb
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" assets/dist/sgpt-*.tar.gz assets/dist/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" \
+            --notes "mkasa fork build of sgpt ${GITHUB_REF_NAME}." \
+            --prerelease=false --latest
+
+  homebrew:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: release
+    runs-on: ubuntu-24.04
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - name: Update mkasa/homebrew-tap
+        run: |
+          if [ -z "${TAP_TOKEN}" ]; then
+            echo "::error::HOMEBREW_TAP_TOKEN secret is not set; cannot update mkasa/homebrew-tap"
+            exit 1
+          fi
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/mkasa/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp assets/sgpt.rb tap/Formula/sgpt.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/sgpt.rb
+          if git diff --cached --quiet; then
+            echo "formula unchanged"; exit 0
+          fi
+          git commit -m "sgpt ${GITHUB_REF_NAME}"
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD; then exit 0; fi
+            echo "push failed (attempt $i); rebasing and retrying"
+            sleep $((i * 5))
+            git pull --rebase origin HEAD
+          done
+          echo "::error::failed to push to mkasa/homebrew-tap after 5 attempts"
+          exit 1
