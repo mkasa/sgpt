@@ -64,6 +64,19 @@ func TestGetAppConfigDir(t *testing.T) {
 	require.DirExists(t, cacheDir)
 }
 
+func TestGetPersonasPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserConfigDir() ignores XDG_CONFIG_HOME on Windows")
+	}
+	tempDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tempDir)
+
+	personasPath, err := GetPersonasPath()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(tempDir, "sgpt", "personas"), personasPath)
+	require.DirExists(t, personasPath)
+}
+
 func TestReadString(t *testing.T) {
 	reader, writer := io.Pipe()
 
@@ -116,6 +129,15 @@ func TestReadString_LimitExceeded(t *testing.T) {
 	large := strings.NewReader(strings.Repeat("a", maxInputSize+1))
 	_, err := ReadString(large)
 	require.ErrorIs(t, err, ErrInputTooLarge)
+}
+
+func TestReadString_LimitBoundary(t *testing.T) {
+	// Exactly maxInputSize bytes must be accepted; the cap only rejects
+	// input strictly larger than the limit.
+	atLimit := strings.NewReader(strings.Repeat("a", maxInputSize))
+	out, err := ReadString(atLimit)
+	require.NoError(t, err)
+	require.Len(t, out, maxInputSize)
 }
 
 func TestReadString_TrailingAndCRLF(t *testing.T) {
@@ -288,6 +310,15 @@ func TestReadAll_LimitExceeded(t *testing.T) {
 	large := strings.NewReader(strings.Repeat("a", maxInputSize+1))
 	_, err := ReadAll(large)
 	require.ErrorIs(t, err, ErrInputTooLarge)
+}
+
+func TestReadAll_LimitBoundary(t *testing.T) {
+	// Exactly maxInputSize bytes must be accepted; the cap only rejects
+	// input strictly larger than the limit.
+	atLimit := strings.NewReader(strings.Repeat("a", maxInputSize))
+	out, err := ReadAll(atLimit)
+	require.NoError(t, err)
+	require.Len(t, out, maxInputSize)
 }
 
 func TestResolveUnderCwd_AcceptsFileInCwd(t *testing.T) {

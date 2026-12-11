@@ -126,7 +126,7 @@ func TestRootCmd_SimplePromptOnly(t *testing.T) {
 }
 
 func TestRootCmd_SimpleClipboard(t *testing.T) {
-	skipInCI(t)
+	skipIfNoClipboard(t)
 
 	testCtx := testlib.NewTestCtx(t)
 	testlib.SetAPIKey(t)
@@ -945,6 +945,21 @@ func TestLoadViperConfig_NoTestingFlag(t *testing.T) {
 	// When TESTING flag is not set, defaults should be set
 	// Verify cacheDir is set (by setViperDefaults)
 	require.True(t, testCtx.Config.IsSet("cacheDir"))
+}
+
+func TestLoadViperConfig_MalformedConfigFile(t *testing.T) {
+	testCtx := testlib.NewTestCtx(t)
+
+	// A config file that exists but fails to parse must surface its error -
+	// only a missing file is swallowed by loadViperConfig.
+	configFile := filepath.Join(testCtx.ConfigDir, "config.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte("key: [unterminated"), 0o600))
+
+	err := loadViperConfig(testCtx.Config)
+	require.Error(t, err)
+
+	var notFoundErr viper.ConfigFileNotFoundError
+	require.NotErrorAs(t, err, &notFoundErr)
 }
 
 func TestRootCmd_TemplateWithPipedYAML(t *testing.T) {
