@@ -55,8 +55,11 @@ const (
 	// Timeout because sgpt supports streaming responses that can legitimately
 	// stay open for several minutes; ResponseHeaderTimeout is enough to
 	// short-circuit slowloris-style endpoints that never produce headers.
+	// The header timeout is three minutes rather than upstream's 30 seconds:
+	// a reasoning model (gpt-5 on Azure OpenAI) can think for longer than
+	// that before it sends anything, headers included, even when streaming.
 	defaultDialTimeout           = 10 * time.Second
-	defaultResponseHeaderTimeout = 30 * time.Second
+	defaultResponseHeaderTimeout = 3 * time.Minute
 	defaultTLSHandshakeTimeout   = 10 * time.Second
 )
 
